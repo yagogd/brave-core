@@ -5,7 +5,9 @@
 
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
 
+#include <algorithm>
 #include <optional>
+#include <vector>
 
 #include "base/check_is_test.h"
 #include "base/memory/ptr_util.h"
@@ -63,6 +65,26 @@ email_aliases::EmailAliasesController* GetEmailAliasesControllerFromWebContents(
     return nullptr;
   }
   return email_aliases::EmailAliasesController::From(window_interface);
+}
+
+// Autofill on typing suggestions can't be shown together with other
+// suggestions: BrowserAutofillManager::DidShowSuggestions() CHECKs that they
+// are only accompanied by footer and datalist entries. On fields where the
+// email alias suggestions are offered, they take the place of the on typing
+// suggestions, which would otherwise propose non-email profile data.
+// See https://github.com/brave/brave-browser/issues/60019
+void RemoveAddressOnTypingSuggestions(std::vector<Suggestion>& suggestions) {
+  std::erase_if(suggestions, [](const Suggestion& suggestion) {
+    return suggestion.type == SuggestionType::kAddressEntryOnTyping;
+  });
+  // Removing them can leave two consecutive separators, e.g. between datalist
+  // entries and the footer.
+  auto duplicated_separators = std::ranges::unique(
+      suggestions, [](const Suggestion& a, const Suggestion& b) {
+        return a.type == SuggestionType::kSeparator &&
+               b.type == SuggestionType::kSeparator;
+      });
+  suggestions.erase(duplicated_separators.begin(), duplicated_separators.end());
 }
 #endif  // BUILDFLAG(ENABLE_EMAIL_ALIASES)
 
@@ -200,6 +222,8 @@ class BraveChromeAutofillClient : public ChromeAutofillClient {
         new_email_alias.labels.push_back({autofill::Suggestion::Text(
             l10n_util::GetStringUTF16(IDS_IDC_NEW_EMAIL_ALIAS_DESC))});
         new_email_alias.brave_new_email_alias_suggestion = true;
+
+        RemoveAddressOnTypingSuggestions(chrome_suggestions);
 
         size_t insert_index = chrome_suggestions.size();
         for (size_t i = 0; i < chrome_suggestions.size(); ++i) {
